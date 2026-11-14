@@ -3405,6 +3405,10 @@
     .login-error{color:#c0392b;font-size:12px;min-height:16px;margin-bottom:8px}
     .login-go{width:100%;margin-bottom:14px}
     .login-demo{font-size:11px;color:var(--text-muted);margin-bottom:10px}
+    /* Mientras se restaura una sesión guardada no se muestra el formulario:
+       ver el login durante la carga hacía creer que la sesión se había cerrado. */
+    .login-overlay.restoring .login-pin,.login-overlay.restoring .login-go,.login-overlay.restoring .login-sub{display:none}
+    .login-overlay.restoring .login-demo{font-size:13px;margin-top:8px}
     .login-warn{font-size:11px;color:#8a6d3b;background:#fcf3e3;border:1px solid #f0d9a8;border-radius:10px;padding:8px 10px;line-height:1.4}
     /* User chip */
     .user-chip{position:fixed;top:10px;right:12px;z-index:9000}
@@ -3427,7 +3431,7 @@
 </head>
 <body>
   <!-- Login real con Firebase Auth (email + contraseña) -->
-  <div id="loginOverlay" class="login-overlay">
+  <div id="loginOverlay" class="login-overlay restoring">
     <div class="login-card">
       <div class="login-brand">GLAMB <span>OS</span></div>
       <p class="login-sub">Iniciá sesión con tu cuenta</p>
@@ -3435,7 +3439,7 @@
       <input id="loginPassword" class="login-pin" type="password" placeholder="Contraseña" autocomplete="current-password" style="letter-spacing:normal;text-align:left;font-size:15px;">
       <div id="loginError" class="login-error"></div>
       <button class="btn primary login-go" data-action="loginSubmit">Ingresar</button>
-      <div id="loginStatus" class="login-demo">Conectando con Firebase…</div>
+      <div id="loginStatus" class="login-demo">Restaurando tu sesión…</div>
     </div>
   </div>
   <!-- Chip de usuario / cierre de sesión -->
@@ -5117,9 +5121,17 @@
     // Índice de clientes (historial agrupado por cliente) — declarado acá arriba
     // para que saveState pueda invalidarlo sin problemas de orden de inicialización.
     let _ciDirty=true, _ciTickets=new Map(), _ciAppts=new Map(), _ciSalonAvg=0;
+    // La copia local solo sirve para arrancar sin red. Escribirla en cada cambio
+    // (~3 MB, sincrónico) trababa la pantalla en el celular: se agrupa y se
+    // escribe al quedar quieto, y siempre al ocultar/cerrar la pestaña.
+    let _localTimer=null;
+    function writeLocalCache(){
+      clearTimeout(_localTimer); _localTimer=null;
+      try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeState())); }catch(e){}
+    }
     function saveState(){
       _ciDirty=true; // cualquier cambio de datos invalida el índice de clientes
-      try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeState())); }catch(e){}
+      clearTimeout(_localTimer); _localTimer=setTimeout(writeLocalCache, 5000);
       if(fbReady && auth && auth.currentUser && !_applyingRemote){
         _pendingCloud=true;
         if(_blobReady) setSaveStatus('saving');
@@ -5147,7 +5159,7 @@
         _applyingRemote=true;
         applyPersisted(snap.data(), true);
         try{ _blobShadow=JSON.stringify(serializeForCloud()); }catch(e){} // sombra al día con el server
-        try{ renderAll(); }catch(e){ console.error(e); }
+        renderFromRemote();
         _applyingRemote=false;
       }, e=>console.error('[GLAMB] sync en vivo falló:', e));
     }
@@ -5295,7 +5307,7 @@
           }
           if(!snap.metadata.fromCache) _syncLive[key]=true; // al día con el server: los próximos 'added' sí son turnos nuevos reales
           mergeClientsPrivate();
-          try{ renderAll(); }catch(e){ console.error(e); }
+          renderFromRemote();
           _applyingRemote=false;
         }, e=>console.error('[GLAMB] sync '+coll+' falló:',e));
     }
@@ -5445,7 +5457,7 @@
         const d=snap.data()||{};
         FINANCE_KEYS.forEach(k=>{ if(d[k]!==undefined) state[k]=d[k]; });
         try{ const o={}; FINANCE_KEYS.forEach(k=>{ if(state[k]!==undefined) o[k]=state[k]; }); _financeShadow=JSON.stringify(o); }catch(e){}
-        try{ renderAll(); }catch(e){ console.error(e); }
+        renderFromRemote();
         _applyingRemote=false;
       }, e=>console.error('[GLAMB] finanzas sync falló:',e));
     }
@@ -5515,7 +5527,7 @@
         _applyingRemote=true;
         state.catalog=d.catalog;
         _catalogShadow=JSON.stringify(d.catalog);
-        try{ renderAll(); }catch(e){ console.error(e); }
+        renderFromRemote();
         _applyingRemote=false;
       }, e=>console.error('[GLAMB] catálogo sync falló:',e));
     }
@@ -5592,7 +5604,7 @@
         }
         t.set(ref,out);
         return JSON.stringify(out);
-      }).then(written=>{ _configShadow=written; try{ renderAll(); }catch(e){} })
+      }).then(written=>{ _configShadow=written; renderFromRemote(); })
         .catch(e=>console.error('[GLAMB] guardado config falló:',e));
     }
     function subscribeConfigSync(){
@@ -5610,7 +5622,7 @@
         });
         _configShadow = cajaVieja ? _CFG_STALE : _configJSON();
         if(cajaVieja) console.warn('[GLAMB] caja: se ignoró una sesión anterior a la actual');
-        try{ renderAll(); }catch(e){ console.error(e); }
+        renderFromRemote();
         _applyingRemote=false;
         if(cajaVieja) saveConfig();   // devolver la sesión correcta al servidor
       }, e=>console.error('[GLAMB] config sync falló:',e));
@@ -5844,9 +5856,14 @@
       if($('loginPassword')) $('loginPassword').value='';
       if($('loginError')) $('loginError').textContent='';
     }
+    function setLoginRestoring(on){ const o=$('loginOverlay'); if(o) o.classList.toggle('restoring', !!on); }
     function loginSubmit(){
       const email=($('loginEmail')?.value||'').trim();
       const pass=$('loginPassword')?.value||'';
+      // La sesión sigue abierta pero falló la carga de datos: volver a "ingresar"
+      // con el mismo usuario no dispara nada en Firebase, así que se reintenta
+      // recargando (la sesión guardada se restaura sola).
+      if(fbReady && auth && auth.currentUser && (!email || email.toLowerCase()===(auth.currentUser.email||'').toLowerCase())){ location.reload(); return; }
       if(!email||!pass) return ($('loginError').textContent='Ingresá correo y contraseña.');
       if(!fbReady||!auth) return ($('loginError').textContent='Sin conexión con Firebase.');
       if($('loginError')) $('loginError').textContent='Ingresando…';
@@ -14701,7 +14718,27 @@ ${context}`;
     }
     // ── FIN ATHENAS ───────────────────────────────────────────────────────────
 
-    function renderAll(){_ciDirty=true;applyPermissions();renderCommand();renderClients();renderTeam();renderCash();renderAgenda();renderCatalog();renderRRHH();renderFinanzas();try{renderComms();}catch(e){console.error('[GLAMB] renderComms error:',e);}renderAthenas();updateDateTitle();updateAgendaZoomLabel();updateServiceGroupFromCatalog();saveState()}
+    // Solo se dibuja la pantalla visible: las demás se dibujan al entrar
+    // (showPage llama a renderAll). Antes se redibujaban las 10 en cada cambio.
+    const PAGE_RENDERERS={command:renderCommand,clients:renderClients,team:renderTeam,cash:renderCash,agenda:renderAgenda,catalog:renderCatalog,rrhh:renderRRHH,finanzas:renderFinanzas,comms:renderComms,athenas:renderAthenas};
+    function renderPage(){
+      _ciDirty=true; applyPermissions();
+      const fn=PAGE_RENDERERS[state.page];
+      if(fn){ try{ fn(); }catch(e){ console.error('[GLAMB] render '+state.page+' error:',e); } }
+      updateDateTitle(); updateAgendaZoomLabel(); updateServiceGroupFromCatalog();
+    }
+    function renderAll(){ renderPage(); saveState(); }
+    // Cambios que llegan de Firestore (otro dispositivo o eco propio): se agrupan
+    // en un solo dibujo por cuadro y NO se re-guarda nada, porque no hubo cambio
+    // local. Antes cada snapshot redibujaba todo y re-serializaba el estado
+    // completo (~3 MB) en cada dispositivo abierto.
+    let _remoteRenderPending=false;
+    function renderFromRemote(){
+      _ciDirty=true;
+      if(_remoteRenderPending) return;
+      _remoteRenderPending=true;
+      requestAnimationFrame(()=>{ _remoteRenderPending=false; renderPage(); });
+    }
     if($('slotInterval')) $('slotInterval').onchange=()=>{renderAgenda(); showToast(`Agenda en intervalos de ${$('slotInterval').value} minutos`)};
     if($('agendaZoomOut')) $('agendaZoomOut').onclick=()=>updateAgendaZoom(-1);
     if($('agendaZoomIn')) $('agendaZoomIn').onclick=()=>updateAgendaZoom(1);
@@ -14990,12 +15027,13 @@ ${context}`;
     // Bootstrap dirigido por Firebase Auth
     renderLogin();
     if(!fbReady){
+      setLoginRestoring(false);
       if($('loginStatus')) $('loginStatus').textContent='⚠️ No se pudo conectar con Firebase. Revisá tu conexión.';
       loadState(); bootAppData(); // modo local de emergencia (CDN bloqueado)
     } else {
-      if($('loginStatus')) $('loginStatus').textContent='';
       auth.onAuthStateChanged(async (user)=>{
         if(user){
+          setLoginRestoring(true);
           try{
             // Instrumentación del arranque: muestra en pantalla cada paso con su
             // tiempo, para diagnosticar dónde se demora el login. Solo UI/console,
@@ -15085,7 +15123,8 @@ ${context}`;
               await auth.signOut(); return;
             }
             console.error('[GLAMB] bootstrap falló:', e);
-            if($('loginError')) $('loginError').textContent='Error al cargar los datos. Reintentá.';
+            setLoginRestoring(false);
+            if($('loginError')) $('loginError').textContent='No se pudieron cargar los datos. Revisá tu conexión y tocá Ingresar para reintentar.';
           }
         } else {
           if(_cloudUnsub){ _cloudUnsub(); _cloudUnsub=null; }
@@ -15108,6 +15147,8 @@ ${context}`;
           state.systemUsers=[];
           state.clientsPrivate={};
           if($('loginOverlay')) $('loginOverlay').style.display='flex';
+          setLoginRestoring(false);
+          if($('loginStatus')) $('loginStatus').textContent='';
         }
       });
     }
@@ -15128,12 +15169,12 @@ ${context}`;
     // de app, antes de que el sistema mate la pestaña.
     document.addEventListener('visibilitychange', ()=>{
       if(document.visibilityState==='hidden'){
-        try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeState())); }catch(e){}
+        writeLocalCache();
         flushCloudNow();
       }
     });
-    window.addEventListener('pagehide', ()=>{ try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeState())); }catch(e){} flushCloudNow(); });
-    window.addEventListener('beforeunload', ()=>{ try{ localStorage.setItem(STORAGE_KEY, JSON.stringify(serializeState())); }catch(e){} flushCloudNow(); });
+    window.addEventListener('pagehide', ()=>{ writeLocalCache(); flushCloudNow(); });
+    window.addEventListener('beforeunload', ()=>{ writeLocalCache(); flushCloudNow(); });
 
     // setState: centraliza mutaciones de state con validación básica
     window.setState = function(key, value) {
