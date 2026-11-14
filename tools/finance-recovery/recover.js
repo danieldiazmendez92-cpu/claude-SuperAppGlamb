@@ -756,6 +756,32 @@ async function revertirComisionOct() {
   console.log('\nLISTO. Todo restaurado a como estaba antes de la transferencia.');
 }
 
+// medir-datos: SOLO LECTURA. Cuántos documentos y cuántos KB tiene cada
+// colección que la app baja completa al iniciar sesión (y re-serializa en cada
+// guardado), para dimensionar la lentitud.
+async function medirDatos() {
+  const colls = ['clients', 'clientsPrivate', 'collaborators', 'appointments', 'payments', 'salesTickets', 'pendingCharges', 'blockers', 'cashClosings', 'financeExpenses', 'financeDeductions', 'financeLiquidations', 'surveyResponses', 'users', 'consentForms', 'mail', 'sentReminders'];
+  let tot = 0;
+  console.log('=== TAMAÑO DE LOS DATOS (solo lectura) ===');
+  for (const c of colls) {
+    const s = await db.collection(c).get();
+    const bytes = s.docs.reduce((a, d) => a + Buffer.byteLength(JSON.stringify(d.data()), 'utf8'), 0);
+    tot += bytes;
+    const anios = {};
+    if (['appointments', 'payments', 'salesTickets'].includes(c)) s.docs.forEach(d => { const x = d.data(); const y = String(x.date || x.createdAt || '').slice(0, 7); anios[y] = (anios[y] || 0) + 1; });
+    console.log(`  ${c.padEnd(20)} ${String(s.size).padStart(6)} docs  ${(bytes / 1024).toFixed(0).padStart(7)} KB${Object.keys(anios).length ? '  por mes: ' + JSON.stringify(Object.fromEntries(Object.entries(anios).sort())) : ''}`);
+  }
+  for (const d of ['main', 'catalog', 'config']) {
+    const s = await db.collection('appState').doc(d).get();
+    const b = s.exists ? Buffer.byteLength(JSON.stringify(s.data()), 'utf8') : 0; tot += b;
+    console.log(`  appState/${d.padEnd(11)}        1 doc   ${(b / 1024).toFixed(0).padStart(7)} KB`);
+  }
+  const fp = await db.collection('financePrivate').doc('main').get();
+  const fb = fp.exists ? Buffer.byteLength(JSON.stringify(fp.data()), 'utf8') : 0; tot += fb;
+  console.log(`  financePrivate/main         1 doc   ${(fb / 1024).toFixed(0).padStart(7)} KB`);
+  console.log(`\nTOTAL aprox: ${(tot / 1024 / 1024).toFixed(2)} MB (límite de localStorage del navegador: ~5 MB)`);
+}
+
 // diag-cobro-cliente: SOLO LECTURA. Compara lo que la agenda tiene para una
 // clienta en una fecha contra lo que Caja armaría al elegir "Turno en agenda"
 // (réplica de selectSaleAppointment). Env: DIAG_CLIENTE, DIAG_FECHA (YYYY-MM-DD AR).
@@ -2262,6 +2288,7 @@ async function auditBorradosHoy() {
   if (MODE === 'transferir-comision-oct' || MODE === 'transferir-comision-oct-apply') { await transferirComisionOct(); return; }
   if (MODE === 'revertir-comision-oct' || MODE === 'revertir-comision-oct-apply') { await revertirComisionOct(); return; }
   if (MODE === 'diag-cobro-cliente') { await diagCobroCliente(); return; }
+  if (MODE === 'medir-datos') { await medirDatos(); return; }
   if (MODE === 'inspect-caja') { await inspectCaja(); return; }
   if (MODE === 'audit-caja') { await auditCaja(); return; }
   if (MODE === 'audit-fechas') { await auditFechas(); return; }
