@@ -756,6 +756,34 @@ async function revertirComisionOct() {
   console.log('\nLISTO. Todo restaurado a como estaba antes de la transferencia.');
 }
 
+// export-turnos-mes: SOLO LECTURA. Vuelca, entre marcadores, una línea JSON por
+// servicio agendado en el mes EXPORT_MES (YYYY-MM), con el precio resuelto
+// igual que currentApptPrice() de la app y la seña de la reserva.
+async function exportTurnosMes() {
+  const MES = process.env.EXPORT_MES || '2026-12';
+  const [catSnap, clientsSnap, collabsSnap, apptSnap] = await Promise.all([
+    db.collection('appState').doc('catalog').get(), db.collection('clients').get(), db.collection('collaborators').get(),
+    db.collection('appointments').where('date', '>=', MES + '-01').where('date', '<=', MES + '-31').get(),
+  ]);
+  const catalog = (catSnap.exists ? (catSnap.data().catalog || catSnap.data()) : {}) || {};
+  const vPrice = {}; (catalog.groups || []).forEach(g => (g.services || []).forEach(s => (s.variants || []).forEach(v => { vPrice[v.id] = v.price; })));
+  const aPrice = {}; (catalog.additionals || []).forEach(a => { aPrice[a.id] = a.price; });
+  const cli = {}; clientsSnap.docs.forEach(d => { const c = d.data(); cli[c.id || d.id] = `${c.first || ''} ${c.last || ''}`.trim(); });
+  const col = {}; collabsSnap.docs.forEach(d => { const c = d.data(); col[d.id] = `${c.first || ''} ${c.last || ''}`.trim(); });
+  const precio = a => { const p = Number(a.price); if (Number.isFinite(p) && p > 0) return p; const c = a.isAdditional ? aPrice[a.variantId] : vPrice[a.variantId]; return c != null ? c : (a.price || 0); };
+  let n = 0, excl = 0;
+  console.log('<<<TURNOS_JSON');
+  apptSnap.docs.forEach(d => {
+    const a = d.data();
+    if (['cancelled', 'cancelado', 'voided'].includes(a.status)) { excl++; return; }
+    if (a.clientId && !cli[a.clientId]) { excl++; return; } // turno huérfano: la app tampoco lo muestra
+    n++;
+    console.log(JSON.stringify({ id: a.id || d.id, reserva: a.bookingId || a.id || d.id, fecha: a.date, inicio: a.start, fin: a.end, cliente: cli[a.clientId] || '(sin clienta)', servicio: a.service || '', profesional: col[a.memberId] || '', precio: precio(a), adicional: !!a.isAdditional, estado: a.status || 'confirmed', senaReserva: typeof a.bookingDepositAmount === 'number' ? a.bookingDepositAmount : null, senaLinea: Number(a.depositAmount || 0) }));
+  });
+  console.log('TURNOS_JSON>>>');
+  console.log(`Servicios exportados: ${n} · excluidos (cancelados/anulados/huérfanos): ${excl}`);
+}
+
 // medir-datos: SOLO LECTURA. Cuántos documentos y cuántos KB tiene cada
 // colección que la app baja completa al iniciar sesión (y re-serializa en cada
 // guardado), para dimensionar la lentitud.
@@ -2289,6 +2317,7 @@ async function auditBorradosHoy() {
   if (MODE === 'revertir-comision-oct' || MODE === 'revertir-comision-oct-apply') { await revertirComisionOct(); return; }
   if (MODE === 'diag-cobro-cliente') { await diagCobroCliente(); return; }
   if (MODE === 'medir-datos') { await medirDatos(); return; }
+  if (MODE === 'export-turnos-mes') { await exportTurnosMes(); return; }
   if (MODE === 'inspect-caja') { await inspectCaja(); return; }
   if (MODE === 'audit-caja') { await auditCaja(); return; }
   if (MODE === 'audit-fechas') { await auditFechas(); return; }
