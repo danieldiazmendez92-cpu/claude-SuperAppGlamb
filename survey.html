@@ -35,8 +35,10 @@
     .state-msg .icon{font-size:52px;margin-bottom:12px}
     .state-msg h3{font-size:20px;font-weight:700;color:#111827;margin-bottom:8px}
     .state-msg p{font-size:14px;color:#6b7280;line-height:1.5}
+    .state-msg p + p{margin-top:10px}
     .maps-btn{display:inline-block;margin-top:20px;background:#4285f4;color:#fff;border-radius:10px;padding:12px 24px;font-size:15px;font-weight:600;text-decoration:none;transition:opacity .15s}
     .maps-btn:hover{opacity:.9}
+    .copied-box{margin:12px auto 0;max-width:340px;background:#f3f4f6;border:1px dashed #d1d5db;border-radius:10px;padding:10px 12px;font-size:13px;color:#374151;font-style:italic;text-align:left;white-space:pre-wrap;word-break:break-word}
     .error-card{text-align:center;padding:20px 0}
     .required-hint{font-size:11px;color:#ef4444;margin-top:4px}
     .loading{text-align:center;color:#6b7280;font-size:15px;padding:40px 0}
@@ -81,7 +83,8 @@
   }
 
   const bizName = tokenData.biz || 'GLAMB';
-  const googleMapsUrl = tokenData.g || '';
+  // Respaldo: los links enviados antes de cargar la URL no la traen en el token.
+  const googleMapsUrl = tokenData.g || 'https://g.page/r/CctlS9ov_FcPEBE/review';
   const appointmentId = tokenData.a || '';
   const clientId = tokenData.c || '';
   const collaboratorId = tokenData.co || '';
@@ -162,6 +165,16 @@
 
   function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function escAttr(s){ return esc(s).replace(/"/g,'&quot;'); }
+  async function copyText(text){
+    try{ await navigator.clipboard.writeText(text); return true; }
+    catch(e){
+      try{
+        const ta=document.createElement('textarea'); ta.value=text; ta.setAttribute('readonly','');
+        ta.style.position='fixed'; ta.style.opacity='0'; document.body.appendChild(ta); ta.select();
+        const ok=document.execCommand('copy'); ta.remove(); return ok;
+      }catch(e2){ return false; }
+    }
+  }
 
   async function doSubmit() {
     const comment = (card.querySelector('#commentArea')?.value||'').trim();
@@ -176,6 +189,11 @@
 
     const sb = card.querySelector('#submitBtn');
     if(sb) { sb.disabled=true; sb.textContent='Enviando...'; }
+    // Se copia ya, dentro del toque en "Enviar": después del envío algunos
+    // navegadores (Safari) ya no permiten escribir en el portapapeles.
+    const invitarGoogle = selectedStars >= 4 && !!googleMapsUrl;
+    let copiado = false;
+    if(invitarGoogle && comment) copiado = await copyText(comment);
 
     const tagsObj = {};
     TAGS.forEach(t=>{ if(selectedTags[t.id]) tagsObj[t.id]=true; });
@@ -192,13 +210,20 @@
         ua: navigator.userAgent.slice(0,120)
       });
 
-      if(selectedStars === 5 && googleMapsUrl) {
+      if(invitarGoogle) {
+        const pasos = comment
+          ? `<p>${copiado ? '✓ <strong>Ya copiamos tu comentario.</strong>' : 'Tu comentario se copia al tocar el botón.'} Tocá el botón, elegí las estrellas en Google y <strong>pegalo</strong> (mantené apretado → Pegar).</p>
+             <div class="copied-box">“${esc(comment)}”</div>`
+          : `<p>Tocá el botón, elegí las estrellas y contá en una frase cómo te fue. ¡Te lleva menos de un minuto!</p>`;
         card.innerHTML = `<div class="state-msg">
           <div class="icon">⭐</div>
-          <h3>¡Gracias por tu 5 estrellas!</h3>
-          <p>¿Podés compartir tu experiencia en Google Maps? Nos ayuda muchísimo.</p>
-          <a class="maps-btn" href="${escAttr(googleMapsUrl)}" target="_blank" rel="noopener">Dejar reseña en Google Maps →</a>
+          <h3>${selectedStars === 5 ? '¡Gracias por tus 5 estrellas!' : '¡Gracias por tu opinión!'}</h3>
+          <p>¿Nos ayudás compartiendo tu experiencia en Google Maps? Para nosotras vale muchísimo.</p>
+          ${pasos}
+          <a class="maps-btn" id="mapsBtn" href="${escAttr(googleMapsUrl)}" target="_blank" rel="noopener">${comment ? 'Copiar y abrir Google Maps →' : 'Dejar reseña en Google Maps →'}</a>
         </div>`;
+        const mb = card.querySelector('#mapsBtn');
+        if(mb && comment) mb.addEventListener('click', () => { copyText(comment); });
       } else {
         card.innerHTML = `<div class="state-msg">
           <div class="icon">${selectedStars >= 4 ? '💅' : '🙏'}</div>

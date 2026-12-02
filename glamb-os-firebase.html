@@ -4948,7 +4948,7 @@
     },
     reviews:[],
     surveySettings:{
-      googleMapsUrl:'',
+      googleMapsUrl:'https://g.page/r/CctlS9ov_FcPEBE/review',
       emailSubject:'¿Cómo fue tu visita a {{bizName}}?',
       emailBody:'Hola {{nombre}},\n\nGracias por visitarnos 💅\n\nNos importa tu opinión. Tomá 1 minuto para calificar tu experiencia:\n\n{{surveyLink}}\n\nEs completamente anónima.\n\n¡Hasta pronto!\n{{bizName}}',
       waMessage:'Hola {{nombre}} 👋 ¡Gracias por visitarnos! ¿Podés calificarnos? Es anónima y tarda 1 minuto: {{surveyLink}} 💅'
@@ -13359,9 +13359,10 @@
     }
     const SURVEY_TAG_LABELS = {great:'Servicio excelente', attention:'Buena atención', quality:'Calidad', price:'Buenos precios'};
 
+    const GLAMB_GOOGLE_REVIEW_URL='https://g.page/r/CctlS9ov_FcPEBE/review';
     function getSurveyLink(apptId, clientId, collabId){
       const ss = state.surveySettings||{};
-      const payload = {a:apptId||'', c:clientId||'', co:collabId||'', g:ss.googleMapsUrl||'', biz:state.comms?.bizName||'GLAMB'};
+      const payload = {a:apptId||'', c:clientId||'', co:collabId||'', g:ss.googleMapsUrl||GLAMB_GOOGLE_REVIEW_URL, biz:state.comms?.bizName||'GLAMB'};
       const token = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
       return `https://glamb-os.web.app/survey.html?t=${token}`;
     }
@@ -13594,7 +13595,7 @@
         return `${tabBar}
           <div class="form-card">
             <h3 style="margin-bottom:14px">Configuración de encuestas</h3>
-            <div class="field"><label>URL de Google Maps <span style="font-size:11px;color:var(--text-muted)">(redirige automáticamente con 5 estrellas)</span></label>
+            <div class="field"><label>URL de Google Maps <span style="font-size:11px;color:var(--text-muted)">(se invita a dejar reseña con 4 y 5 estrellas)</span></label>
               <input id="surveyMapsUrl" type="url" value="${esc(ss.googleMapsUrl||'')}" placeholder="https://maps.google.com/maps?cid=..." style="width:100%"></div>
             <div class="field"><label>Asunto del email</label>
               <input id="surveyEmailSubject" type="text" value="${esc(ss.emailSubject||'¿Cómo fue tu visita a {{bizName}}?')}" style="width:100%"></div>
