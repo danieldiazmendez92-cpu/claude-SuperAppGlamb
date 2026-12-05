@@ -756,6 +756,70 @@ async function revertirComisionOct() {
   console.log('\nLISTO. Todo restaurado a como estaba antes de la transferencia.');
 }
 
+// audit-superposicion: SOLO LECTURA. Para una colaboradora y una fecha, lista
+// sus turnos y reconstruye cuándo se creó y cómo cambió cada turno de las
+// clientas indicadas (id → momento de creación; PITR → historial).
+// Env: AUD_FECHA (YYYY-MM-DD, default hoy AR), AUD_COLAB, AUD_CLIENTES ("A|B").
+async function auditSuperposicion() {
+  const FECHA = process.env.AUD_FECHA || new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
+  const COLAB = process.env.AUD_COLAB || 'Giuli';
+  const CLIENTES = (process.env.AUD_CLIENTES || 'Rocio Lado|Barbara Jones').split('|');
+  const norm = s => (s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+  const ar = ms => new Date(ms - 3 * 3600e3).toISOString().replace('T', ' ').slice(0, 19) + ' AR';
+  const resumen = a => a ? `${a.date} ${a.start}-${a.end} · prof=${a.memberId} · estado=${a.status}` : '(no existía)';
+  console.log(`=== AUDITORÍA (solo lectura) — ${COLAB} el ${FECHA} ===\n`);
+
+  const [clientsSnap, collabsSnap, usersSnap] = await Promise.all([db.collection('clients').get(), db.collection('collaborators').get(), db.collection('users').get()]);
+  const cli = {}; clientsSnap.docs.forEach(d => { const c = d.data(); cli[c.id || d.id] = `${c.first || ''} ${c.last || ''}`.trim(); });
+  const col = {}; collabsSnap.docs.forEach(d => { const c = d.data(); col[d.id] = `${c.first || ''} ${c.last || ''}`.trim(); });
+  const colabIds = Object.keys(col).filter(id => norm(col[id]).includes(norm(COLAB)));
+  console.log('Colaboradora:', colabIds.map(id => `${col[id]} (${id})`).join(', ') || 'NO ENCONTRADA');
+  const targetCli = Object.keys(cli).filter(id => CLIENTES.some(n => norm(n).split(' ').every(p => norm(cli[id]).includes(p))));
+  console.log('Clientas:', targetCli.map(id => `${cli[id]} (${id})`).join(', ') || 'NO ENCONTRADAS');
+
+  const dia = (await db.collection('appointments').where('date', '==', FECHA).get()).docs.map(d => ({ _doc: d.id, ...d.data() }));
+  console.log(`\n-- TURNOS DE ${COLAB.toUpperCase()} ESE DÍA (todos los estados) --`);
+  dia.filter(a => colabIds.includes(a.memberId)).sort((a, b) => String(a.start).localeCompare(String(b.start)))
+    .forEach(a => console.log(`  ${a.start}-${a.end} · ${cli[a.clientId] || a.clientId} · ${a.service} · estado=${a.status} · adicional=${!!a.isAdditional} · booking=${a.bookingId} · id=${a.id}`));
+
+  const targets = dia.filter(a => targetCli.includes(a.clientId));
+  const pays = (await db.collection('payments').get()).docs.map(d => d.data());
+  for (const a of targets) {
+    console.log(`\n##### ${cli[a.clientId]} · ${a.start}-${a.end} · ${col[a.memberId] || a.memberId} · ${a.service}`);
+    console.log('  campos del turno:', JSON.stringify(Object.fromEntries(Object.entries(a).filter(([k]) => !['clientId'].includes(k)))));
+    const mId = /^a(\d{13})/.exec(a.id || ''); const mB = /^booking(\d{13})/.exec(a.bookingId || '');
+    console.log('  creado (según el id del turno):', mId ? ar(Number(mId[1])) : '¿id sin fecha?');
+    console.log('  reserva creada (según bookingId):', mB ? ar(Number(mB[1])) : '—');
+    pays.filter(p => p.bookingId && p.bookingId === a.bookingId).forEach(p => console.log(`  seña/pago: ${p.type} $${p.amount} ${p.method} · creado ${p.createdAt} · ${JSON.stringify(Object.fromEntries(Object.entries(p).filter(([k]) => /by|user|actor|quien/i.test(k))))}`));
+
+    // Historial PITR: muestreo por hora y afinado al minuto en cada cambio.
+    const ref = db.collection('appointments').doc(a._doc);
+    const leer = async ms => { try { return await db.runTransaction(async t => { const s = await t.get(ref); return s.exists ? s.data() : null; }, { readOnly: true, readTime: Timestamp.fromDate(alMinuto(new Date(ms))) }); } catch (e) { return undefined; } };
+    const key = d => d === undefined ? 'ERR' : (d ? JSON.stringify([d.date, d.start, d.end, d.memberId, d.status]) : 'null');
+    const ahora = Date.now(); const ini = ahora - (7 * 24 - 2) * 3600e3;
+    const muestras = [];
+    for (let t = ini; t < ahora - 60e3; t += 3600e3) muestras.push(t);
+    muestras.push(ahora - 61e3);
+    let prev = null, prevT = null;
+    console.log('  historial (PITR, últimos 7 días):');
+    for (const t of muestras) {
+      const d = await leer(t); const k = key(d);
+      if (k === 'ERR') continue;
+      if (prev !== null && k !== prev) {
+        let lo = prevT, hi = t;
+        while (hi - lo > 60e3) { const mid = Math.floor((lo + hi) / 2); const km = key(await leer(mid)); if (km === prev) lo = mid; else hi = mid; }
+        const dd = await leer(hi);
+        console.log(`    entre ${ar(lo)} y ${ar(hi)}: ${prev === 'null' ? 'SE CREÓ' : 'CAMBIÓ'} → ${resumen(dd)}${dd && col[dd.memberId] ? ' (' + col[dd.memberId] + ')' : ''}`);
+      } else if (prev === null) {
+        console.log(`    al inicio de la ventana (${ar(t)}): ${k === 'null' ? 'no existía' : resumen(d) + (col[d.memberId] ? ' (' + col[d.memberId] + ')' : '')}`);
+      }
+      prev = k; prevT = t;
+    }
+  }
+  console.log('\n-- USUARIOS DE LA APP (para cruzar quién estaba trabajando) --');
+  usersSnap.docs.forEach(d => { const u = d.data(); const extra = Object.entries(u).filter(([k]) => /last|login|seen|updated/i.test(k)); console.log(`  ${u.name || '?'} · rol=${u.role}${extra.length ? ' · ' + JSON.stringify(Object.fromEntries(extra)) : ''}`); });
+}
+
 // export-turnos-mes: SOLO LECTURA. Vuelca, entre marcadores, una línea JSON por
 // servicio agendado en el mes EXPORT_MES (YYYY-MM), con el precio resuelto
 // igual que currentApptPrice() de la app y la seña de la reserva.
@@ -2318,6 +2382,7 @@ async function auditBorradosHoy() {
   if (MODE === 'diag-cobro-cliente') { await diagCobroCliente(); return; }
   if (MODE === 'medir-datos') { await medirDatos(); return; }
   if (MODE === 'export-turnos-mes') { await exportTurnosMes(); return; }
+  if (MODE === 'audit-superposicion') { await auditSuperposicion(); return; }
   if (MODE === 'inspect-caja') { await inspectCaja(); return; }
   if (MODE === 'audit-caja') { await auditCaja(); return; }
   if (MODE === 'audit-fechas') { await auditFechas(); return; }
