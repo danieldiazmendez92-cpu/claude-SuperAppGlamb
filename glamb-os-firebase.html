@@ -1063,6 +1063,9 @@
       z-index: 1;
     }
 
+    .col-unavailable .dayoff-label{display:block;margin:10px auto 0;width:max-content;max-width:90%;padding:3px 10px;border-radius:999px;background:var(--surface);border:1px solid var(--line);font-size:11px;font-weight:600;color:var(--text-muted)}
+    .member-head.can-dayoff{cursor:pointer}
+    .dayoff-badge{display:inline-block;margin-left:4px;padding:0 6px;border-radius:999px;background:#fdecea;color:#b3261e;font-size:10px;font-weight:600}
     .col-unavailable.full-day {
       background:
         repeating-linear-gradient(
@@ -8886,6 +8889,49 @@
       return html + '</div>';
     }
     const AGENDA_DAY_NAMES={0:'Domingo',1:'Lunes',2:'Martes',3:'Miércoles',4:'Jueves',5:'Viernes',6:'Sábado'};
+    // Francos / ausencias puntuales por fecha, en el perfil de la colaboradora:
+    // c.daysOff = [{id, from:'YYYY-MM-DD', to:'YYYY-MM-DD', label}].
+    function memberDayOff(m, dateStr){ return ((m && m.daysOff) || []).find(o=>o.from<=dateStr && dateStr<=(o.to||o.from)) || null; }
+    function canManageDayOff(){ return curRole()==='admin' || curRole()==='medio'; }
+    function fmtDayShort(ds){ const [y,mo,d]=String(ds||'').split('-').map(Number); if(!y) return ds||''; const dt=new Date(y,mo-1,d); return ['dom','lun','mar','mié','jue','vie','sáb'][dt.getDay()]+' '+String(d).padStart(2,'0')+'/'+String(mo).padStart(2,'0'); }
+    function openMemberDayOff(id){
+      if(!canManageDayOff()) return;
+      const m=state.collaborators.find(c=>c.id===id); if(!m) return;
+      const D=dateKey(state.agenda.currentDate);
+      const off=memberDayOff(m,D);
+      if(off){
+        const rango=(off.to && off.to!==off.from) ? `del ${fmtDayShort(off.from)} al ${fmtDayShort(off.to)}` : `el ${fmtDayShort(off.from)}`;
+        return showConfirm(`${fullName(m)} figura como "${off.label||'No disponible'}" ${rango}. ¿Quitarlo? Vuelve a aparecer disponible esos días.`, ()=>{
+          updateCollaborator(m.id,{daysOff:(m.daysOff||[]).filter(o=>o.id!==off.id)});
+          renderAgenda(); showToast(fullName(m)+' vuelve a estar disponible.');
+        });
+      }
+      const dlg=document.createElement('dialog'); dlg.className='glamb-dialog';
+      const fld='width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);font-size:14px;background:var(--surface);margin-top:4px';
+      dlg.innerHTML=`<p class="glamb-dialog-msg" style="font-weight:600"></p>
+        <label style="display:block;font-size:12px;margin-bottom:10px">Motivo<select class="do-label" style="${fld}"><option>Franco</option><option>Vacaciones</option><option>Enfermedad</option><option>No disponible</option></select></label>
+        <div style="display:flex;gap:8px;margin-bottom:6px">
+          <label style="flex:1;font-size:12px">Desde<input type="date" class="do-from" value="${D}" style="${fld}"></label>
+          <label style="flex:1;font-size:12px">Hasta<input type="date" class="do-to" value="${D}" style="${fld}"></label>
+        </div>
+        <p class="do-err" style="color:#c0392b;font-size:12px;min-height:16px;margin:0 0 6px"></p>
+        <div class="glamb-dialog-actions"><button class="btn secondary glamb-dialog-cancel">Cancelar</button><button class="btn primary glamb-dialog-ok">Marcar no disponible</button></div>`;
+      dlg.querySelector('.glamb-dialog-msg').textContent=`${fullName(m)} no trabaja`;
+      document.body.appendChild(dlg); dlg.showModal();
+      const close=()=>{ dlg.close(); dlg.remove(); };
+      dlg.querySelector('.glamb-dialog-cancel').onclick=close;
+      dlg.addEventListener('cancel',()=>dlg.remove());
+      dlg.querySelector('.glamb-dialog-ok').onclick=()=>{
+        const from=dlg.querySelector('.do-from').value, to=dlg.querySelector('.do-to').value||from;
+        const label=dlg.querySelector('.do-label').value;
+        if(!from) return (dlg.querySelector('.do-err').textContent='Elegí desde qué día.');
+        if(to<from) return (dlg.querySelector('.do-err').textContent='"Hasta" no puede ser antes de "Desde".');
+        updateCollaborator(m.id,{daysOff:[...(m.daysOff||[]),{id:'off'+Date.now(),from,to,label}]});
+        close(); renderAgenda();
+        const conTurnos=state.appointments.filter(a=>a.memberId===m.id && !a.isAdditional && !['cancelled','cancelado','voided','no_show'].includes(a.status) && (a.date||'')>=from && (a.date||'')<=to).length;
+        showToast(`${fullName(m)}: ${label} ${to!==from?`del ${fmtDayShort(from)} al ${fmtDayShort(to)}`:`el ${fmtDayShort(from)}`}.`+(conTurnos?` Ojo: ya tiene ${conTurnos} turno${conTurnos>1?'s':''} en esos días.`:''));
+      };
+    }
     function visibleMembers(){
       const D=dateKey(state.agenda.currentDate);
       const dayName=AGENDA_DAY_NAMES[state.agenda.currentDate.getDay()];
@@ -8899,6 +8945,7 @@
         if(!c.can) return false;                     // no recibe turnos / baja → oculto si no tiene turnos ese día
         // Filtro "solo quien trabaja hoy": ocultar a quien no trabaja ese día de la semana
         if(state.agenda.onlyWorkingToday){
+          if(memberDayOff(c,D)) return false;          // franco / ausencia puntual ese día
           const wd=(c.days||'').split(',').map(d=>d.trim()).filter(Boolean);
           if(wd.length && !wd.includes(dayName)) return false;
         }
@@ -8982,7 +9029,7 @@
       if(calendarGrid) calendarGrid.style.width = totalGridWidth + 'px';
       $('membersHeader').style.gridTemplateColumns=cols;
       $('calendarBody').style.gridTemplateColumns=cols;
-      $('membersHeader').innerHTML='<div class="corner-cell"></div>'+members.map(m=>{const occ=memberOccupancy(m);const grp=(m.groups||[]).join(' · ')||m.type||'';return `<div class="member-head"><div class="member-head-top">${memberAvatarHtml(m)}<div class="member-copy"><strong>${fullName(m)}</strong><span class="member-role">${grp} · ${occ}% ocupación</span></div></div><div class="occupancy-bar"><div class="occupancy-fill" style="width:${occ}%"></div></div></div>`;}).join('');
+      $('membersHeader').innerHTML='<div class="corner-cell"></div>'+members.map(m=>{const occ=memberOccupancy(m);const grp=(m.groups||[]).join(' · ')||m.type||'';const off=memberDayOff(m,dateKey(state.agenda.currentDate));const can=canManageDayOff();return `<div class="member-head${can?' can-dayoff':''}"${can?` data-action="openMemberDayOff" data-id="${m.id}" title="Tocá para marcar franco / no disponible"`:''}><div class="member-head-top">${memberAvatarHtml(m)}<div class="member-copy"><strong>${fullName(m)}</strong><span class="member-role">${off?`<span class="dayoff-badge">${esc(off.label||'No disponible')}</span> `:''}${grp} · ${occ}% ocupación</span></div></div><div class="occupancy-bar"><div class="occupancy-fill" style="width:${occ}%"></div></div></div>`;}).join('');
       const axis=renderTimeAxis();
       const colsHtml=members.map(m=>`<div class="member-column" data-member-col="${m.id}">${renderUnavailableCol(m)}${state.agenda.showBlockers ? renderBlockers(m.id) : ''}${visibleAppointments().filter(a=>a.memberId===m.id).map(renderAppt).join('')}${renderGaps(m.id)}</div>`).join('');
       $('calendarBody').innerHTML=axis+colsHtml;
@@ -9068,6 +9115,8 @@
       const workDays=(m.days||'').split(',').map(d=>d.trim()).filter(Boolean);
       const gridStart=startHour*60, gridEnd=endHour*60;
       const totalH=(gridEnd-gridStart)*pxPerMin;
+      const off=memberDayOff(m, dateKey(state.agenda.currentDate));
+      if(off) return `<div class="col-unavailable full-day" style="top:0;height:${totalH}px"><span class="dayoff-label">${esc(off.label||'No disponible')}</span></div>`;
       // Full day off
       if(workDays.length && !workDays.includes(todayName)){
         return `<div class="col-unavailable full-day" style="top:0;height:${totalH}px"></div>`;
@@ -10096,6 +10145,7 @@
       $('apPreviewMeta').textContent = lines.length ? `${lines.length} servicio(s) · ${lines[0].start}` : 'Agregá al menos un servicio';
       $('apPreviewTags').innerHTML=[dep>0?`Seña ${money(dep)}`:'Seña $0', ...lines.slice(0,2).map(l=>getVariantFromId(l.variantId)?.variant.name||l.serviceId||'')].map(t=>`<span class="tag">${t}</span>`).join('');
     }
+    let _dayOffOk=false;
     $('saveAppointment').onclick=()=>{
       const clientName = state.appointmentClient.clientName || $('apClientSearch')?.value.trim();
       if(!clientName) return showToast('Seleccioná o creá un cliente.');
@@ -10108,6 +10158,15 @@
         return showToast('La caja no está abierta. Abrila antes de registrar señas en efectivo.');
       const note = $('apNote').value || '';
       const appointmentDate = $('apDate')?.value || dateKey(state.agenda.currentDate);
+      // Franco puntual: se avisa, pero se deja agendar igual si se confirma.
+      if(!_dayOffOk){
+        const aus=[...new Set(lines.map(l=>l.memberId))].map(id=>state.collaborators.find(c=>c.id===id)).filter(m=>m && memberDayOff(m,appointmentDate));
+        if(aus.length){
+          const quien=aus.map(m=>`${fullName(m)} (${memberDayOff(m,appointmentDate).label||'No disponible'})`).join(', ');
+          return showConfirm(`${quien} ${aus.length>1?'están marcadas':'está marcada'} como no disponible el ${fmtDayShort(appointmentDate)}. ¿Guardar el turno igual?`,
+            ()=>{ _dayOffOk=true; try{ $('saveAppointment').onclick(); } finally { _dayOffOk=false; } });
+        }
+      }
 
       const isEditing = !!state.editingAppointmentId;
 
@@ -15353,6 +15412,7 @@ ${context}`;
       toggleUserDisabled:      el => toggleUserDisabled(el.dataset.uid),
       saveUser:                () => saveUserDrawer(),
       setTeamTab:              el => setTeamTab(el.dataset.tab),
+      openMemberDayOff:        el => openMemberDayOff(el.dataset.id),
     };
     document.addEventListener('click', e => {
       const el = e.target.closest('[data-action]');

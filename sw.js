@@ -1,4 +1,4 @@
-const CACHE = 'glamb-os-v96';
+const CACHE = 'glamb-os-v97';
 const SHELL = ['/'];
 
 self.addEventListener('install', e => {
