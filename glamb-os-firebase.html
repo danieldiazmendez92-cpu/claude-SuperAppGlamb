@@ -3652,7 +3652,7 @@
             </div>
             <div class="toolbar-row" id="agendaFiltersRow" style="display:none;">
               <select class="select-like" id="memberFilter"><option value="Todos">Todos los profesionales</option></select>
-              <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;white-space:nowrap;cursor:pointer" title="Oculta las columnas de quien no trabaja el día que estás viendo"><input type="checkbox" id="onlyWorkingTodayChk"> Solo quien trabaja hoy</label>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;white-space:nowrap;cursor:pointer" title="Oculta las columnas de quien no trabaja el día que estás viendo"><input type="checkbox" id="onlyWorkingTodayChk"> Solo quien trabaja ese día</label>
               <select class="select-like" id="groupFilter">
                 <option value="Todos">Todos los grupos</option>
               </select>
@@ -4830,7 +4830,7 @@
     ],collaborators:[
     ],appointments:[
     ],blockers:[
-    ],agenda:{group:'Todos',member:'Todos',role:'reception',view:'day',showBlockers:true,onlyWorkingToday:false,dragging:null,currentDate:new Date(),colWidth:140},
+    ],agenda:{group:'Todos',member:'Todos',role:'reception',view:'day',showBlockers:true,onlyWorkingToday:true,dragging:null,currentDate:new Date(),colWidth:140},
     payments:[],salesTickets:[],pendingCharges:[],
     cashTab:'register',saleLineSeq:0,paymentLineSeq:0,ledgerDate:'',ledgerSubTab:'efectivo',cashDailyDate:'',cashTicketsDate:'',
     catalog:{
@@ -14748,6 +14748,15 @@ ${context}`;
     let _dpMode = 'days';
     window.addEventListener('resize', ()=>{ clearTimeout(_agendaResizeT); _agendaResizeT=setTimeout(()=>{ if($('page-agenda')?.classList.contains('active')) renderAgenda(); }, 180); });
     ['groupFilter','memberFilter','roleView','agendaView','onlyWorkingTodayChk'].forEach(id=>{ if($(id)) $(id).onchange=()=>renderAgenda(); });
+    // "Solo quien trabaja ese día" arranca prendido: las columnas rayadas de
+    // quien tiene franco solo ocupan lugar (sobre todo en el celular). Quien
+    // tiene turnos ese día se muestra igual. La elección se recuerda por equipo.
+    (function(){
+      const chk=$('onlyWorkingTodayChk'); if(!chk) return;
+      let on=true; try{ const v=localStorage.getItem('glamb-agenda-only-working'); if(v!==null) on=(v==='1'); }catch(e){}
+      chk.checked=on; state.agenda.onlyWorkingToday=on;
+      chk.onchange=()=>{ try{ localStorage.setItem('glamb-agenda-only-working', chk.checked?'1':'0'); }catch(e){} renderAgenda(); };
+    })();
     if($('toggleBlockers')) $('toggleBlockers').onclick=()=>{state.agenda.showBlockers=!state.agenda.showBlockers;renderAgenda();};
 
     // ── Blocker drawer ──────────────────────────────────────────────
