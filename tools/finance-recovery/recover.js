@@ -756,6 +756,53 @@ async function revertirComisionOct() {
   console.log('\nLISTO. Todo restaurado a como estaba antes de la transferencia.');
 }
 
+// export-servicios-colab: SOLO LECTURA. Servicios atendidos (líneas de tickets
+// no anulados) por las colaboradoras EXP_COLABS ("Andrea|More") entre EXP_DESDE
+// y hoy. Cruza con la agenda para listar turnos pasados sin cobro.
+async function exportServiciosColab() {
+  const COLABS = (process.env.EXP_COLABS || 'Andrea|More').split('|');
+  const DESDE = process.env.EXP_DESDE || '2026-10-01';
+  const HASTA = process.env.EXP_HASTA || new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
+  const norm = s => (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  const diaAR = iso => { const d = new Date(String(iso || '')); return isNaN(d) ? '' : new Date(d.getTime() - 3 * 3600e3).toISOString().slice(0, 10); };
+  const [clientsSnap, collabsSnap, ticketsSnap, apptSnap] = await Promise.all([
+    db.collection('clients').get(), db.collection('collaborators').get(), db.collection('salesTickets').get(),
+    db.collection('appointments').where('date', '>=', DESDE).where('date', '<=', HASTA).get(),
+  ]);
+  const cli = {}; clientsSnap.docs.forEach(d => { const c = d.data(); cli[c.id || d.id] = `${c.first || ''} ${c.last || ''}`.trim(); });
+  const col = {}; collabsSnap.docs.forEach(d => { const c = d.data(); col[d.id] = `${c.first || ''} ${c.last || ''}`.trim(); });
+  console.log('Todas las colaboradoras:', JSON.stringify(Object.values(col)));
+  const ids = {};
+  COLABS.forEach(n => { Object.keys(col).filter(id => norm(col[id]).split(' ').some(w => w.startsWith(norm(n)))).forEach(id => { ids[id] = col[id]; }); });
+  console.log(`Coinciden con ${COLABS.join(' / ')}:`, JSON.stringify(ids), `· período ${DESDE} → ${HASTA}`);
+  const excluidas = { voided: 0, inasistencia: 0, saldo: 0 };
+  let n = 0; const cobradas = new Set();
+  console.log('<<<SERV_JSON');
+  ticketsSnap.docs.forEach(d => {
+    const t = d.data();
+    const fecha = t.date || diaAR(t.createdAt);
+    if (fecha < DESDE || fecha > HASTA) return;
+    if (t.status === 'voided') { (t.lines || []).forEach(l => { if (ids[l.collaboratorId]) excluidas.voided++; }); return; }
+    if (t.reservationId && (t.status === 'confirmed' || t.status === 'partial')) cobradas.add(t.reservationId);
+    (t.lines || []).forEach(l => {
+      if (!ids[l.collaboratorId]) return;
+      const svc = String(l.service || l.group || '');
+      if (/inasistencia/i.test(svc)) { excluidas.inasistencia++; return; }
+      if (/^saldo de visita$/i.test(svc.trim())) { excluidas.saldo++; return; }
+      const adds = (l.addons || []).map(a => a && (a.name || a.service)).filter(Boolean);
+      n++;
+      console.log(JSON.stringify({ colab: ids[l.collaboratorId], fecha, cliente: (t.clientId && cli[t.clientId]) || t.clientNameSnapshot || '(sin clienta)', servicio: svc + (adds.length ? ' (+ ' + adds.join(', ') + ')' : ''), ticket: t.id || d.id, desc: l.discountType && l.discountType !== 'none' ? l.discountType : '' }));
+    });
+  });
+  console.log('SERV_JSON>>>');
+  console.log(`Servicios exportados: ${n} · excluidos: ${JSON.stringify(excluidas)}`);
+  // Cruce con agenda: turnos ya pasados de estas colaboradoras sin ticket.
+  const sinCobro = apptSnap.docs.map(d => d.data()).filter(a => ids[a.memberId] && !a.isAdditional && a.date < HASTA
+    && !['cancelled', 'cancelado', 'voided', 'no_show'].includes(a.status) && !cobradas.has(a.bookingId || a.id));
+  console.log(`\nTurnos pasados en agenda SIN ticket de cobro (${sinCobro.length}):`);
+  sinCobro.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start)).forEach(a => console.log(`  ${a.date} ${a.start} · ${ids[a.memberId]} · ${cli[a.clientId] || '?'} · ${a.service} · estado=${a.status}`));
+}
+
 // audit-superposicion: SOLO LECTURA. Para una colaboradora y una fecha, lista
 // sus turnos y reconstruye cuándo se creó y cómo cambió cada turno de las
 // clientas indicadas (id → momento de creación; PITR → historial).
@@ -2383,6 +2430,7 @@ async function auditBorradosHoy() {
   if (MODE === 'medir-datos') { await medirDatos(); return; }
   if (MODE === 'export-turnos-mes') { await exportTurnosMes(); return; }
   if (MODE === 'audit-superposicion') { await auditSuperposicion(); return; }
+  if (MODE === 'export-servicios-colab') { await exportServiciosColab(); return; }
   if (MODE === 'inspect-caja') { await inspectCaja(); return; }
   if (MODE === 'audit-caja') { await auditCaja(); return; }
   if (MODE === 'audit-fechas') { await auditFechas(); return; }
