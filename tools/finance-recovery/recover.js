@@ -791,10 +791,25 @@ async function exportServiciosColab() {
       if (/^saldo de visita$/i.test(svc.trim())) { excluidas.saldo++; return; }
       const adds = (l.addons || []).map(a => a && (a.name || a.service)).filter(Boolean);
       n++;
-      console.log(JSON.stringify({ colab: ids[l.collaboratorId], fecha, cliente: (t.clientId && cli[t.clientId]) || t.clientNameSnapshot || '(sin clienta)', servicio: svc + (adds.length ? ' (+ ' + adds.join(', ') + ')' : ''), ticket: t.id || d.id, desc: l.discountType && l.discountType !== 'none' ? l.discountType : '' }));
+      console.log(JSON.stringify({ colab: ids[l.collaboratorId], fecha, clientId: t.clientId || null, cliente: (t.clientId && cli[t.clientId]) || t.clientNameSnapshot || '(sin clienta)', servicio: svc + (adds.length ? ' (+ ' + adds.join(', ') + ')' : ''), ticket: t.id || d.id, desc: l.discountType && l.discountType !== 'none' ? l.discountType : '' }));
     });
   });
   console.log('SERV_JSON>>>');
+  // Visitas de CUALQUIER profesional en el mes EXP_MES_VUELTA (cobros + turnos
+  // no cancelados), para saber qué clientas volvieron. futuro = turno posterior a hoy.
+  const MES = process.env.EXP_MES_VUELTA || HASTA.slice(0, 7);
+  const turnosMes = (await db.collection('appointments').where('date', '>=', MES + '-01').where('date', '<=', MES + '-31').get()).docs.map(d => d.data());
+  console.log('<<<VUELTA_JSON');
+  ticketsSnap.docs.forEach(d => {
+    const t = d.data(); const fecha = t.date || diaAR(t.createdAt);
+    if (!fecha.startsWith(MES) || t.status === 'voided') return;
+    console.log(JSON.stringify({ o: 'ticket', fecha, clientId: t.clientId || null, cliente: (t.clientId && cli[t.clientId]) || t.clientNameSnapshot || '', colab: [...new Set((t.lines || []).map(l => col[l.collaboratorId] || ''))].join(', '), futuro: false }));
+  });
+  turnosMes.forEach(a => {
+    if (a.isAdditional || ['cancelled', 'cancelado', 'voided', 'no_show'].includes(a.status)) return;
+    console.log(JSON.stringify({ o: 'turno', fecha: a.date, hora: a.start, clientId: a.clientId || null, cliente: cli[a.clientId] || '', colab: col[a.memberId] || '', futuro: a.date > HASTA }));
+  });
+  console.log('VUELTA_JSON>>>');
   console.log(`Servicios exportados: ${n} · excluidos: ${JSON.stringify(excluidas)}`);
   // Cruce con agenda: turnos ya pasados de estas colaboradoras sin ticket.
   const sinCobro = apptSnap.docs.map(d => d.data()).filter(a => ids[a.memberId] && !a.isAdditional && a.date < HASTA
