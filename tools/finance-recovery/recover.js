@@ -838,10 +838,13 @@ async function navidadReintentar() {
   const fallidos = s.docs.filter(d => ((d.data().delivery || {}).state) === 'ERROR');
   console.log(`Fallidos a reintentar: ${fallidos.length} de ${s.size}`);
   const pausa = ms => new Promise(r => setTimeout(r, ms));
-  for (let i = 0; i < fallidos.length; i += 4) {
-    await Promise.all(fallidos.slice(i, i + 4).map(d => d.ref.update({ 'delivery.state': 'RETRY' })));
-    console.log(`  tanda ${i / 4 + 1}: ${Math.min(i + 4, fallidos.length)}/${fallidos.length} reencolados`);
-    await pausa(25000);
+  // Gmail corta con "454 Too many login attempts" si se reintenta seguido:
+  // primero se deja enfriar y después va de a uno, con un minuto entre mails.
+  if (fallidos.length) { console.log('  esperando 10 min para que Gmail libere el límite...'); await pausa(10 * 60000); }
+  for (let i = 0; i < fallidos.length; i++) {
+    await fallidos[i].ref.update({ 'delivery.state': 'RETRY' });
+    console.log(`  ${i + 1}/${fallidos.length} reencolado`);
+    await pausa(60000);
   }
   await pausa(45000);
   await navidadEstado();
