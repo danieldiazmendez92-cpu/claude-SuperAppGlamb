@@ -818,6 +818,17 @@ async function navidadEnvio() {
   console.log(`\nENVIADO: ${envios.length} mails encolados. Registro actualizado en appState/navidad2026.`);
 }
 
+// navidad-estado: SOLO LECTURA. Estado de entrega de los mails navideños
+// (la extensión Trigger Email escribe delivery.state en cada doc de mail).
+async function navidadEstado() {
+  const s = await db.collection('mail').where('tipo', '==', 'navidad2026').get();
+  const est = {}; const errores = [];
+  s.docs.forEach(d => { const m = d.data(); const st = (m.delivery && m.delivery.state) || 'PENDIENTE'; est[st] = (est[st] || 0) + 1;
+    if (st === 'ERROR') errores.push(String((m.delivery && m.delivery.error) || '').slice(0, 120)); });
+  console.log(`Mails navideños: ${s.size} · estados: ${JSON.stringify(est)}`);
+  [...new Set(errores)].forEach(e => console.log('  error:', e));
+}
+
 async function navidadSeleccion() {
   const DIAS = Number(process.env.NAV_DIAS || 60), MIN = Number(process.env.NAV_MIN_VISITAS || 3);
   const hoy = new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
@@ -2552,6 +2563,7 @@ async function auditBorradosHoy() {
   if (MODE === 'export-servicios-colab') { await exportServiciosColab(); return; }
   if (MODE === 'navidad-audiencia') { await navidadAudiencia(); return; }
   if (MODE === 'navidad-envio' || MODE === 'navidad-envio-apply') { await navidadEnvio(); return; }
+  if (MODE === 'navidad-estado') { await navidadEstado(); return; }
   if (MODE === 'inspect-caja') { await inspectCaja(); return; }
   if (MODE === 'audit-caja') { await auditCaja(); return; }
   if (MODE === 'audit-fechas') { await auditFechas(); return; }
