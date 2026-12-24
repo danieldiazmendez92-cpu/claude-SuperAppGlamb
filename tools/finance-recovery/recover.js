@@ -829,6 +829,24 @@ async function navidadEstado() {
   [...new Set(errores)].forEach(e => console.log('  error:', e));
 }
 
+// navidad-reintentar-apply: reintenta SOLO los mails navideños con
+// delivery.state=ERROR (la extensión los reenvía al ponerlos en RETRY), en
+// tandas de 4 con pausa, para no volver a chocar con el límite del servidor
+// SMTP (421 4.3.0). Los que ya salieron (SUCCESS) no se tocan.
+async function navidadReintentar() {
+  const s = await db.collection('mail').where('tipo', '==', 'navidad2026').get();
+  const fallidos = s.docs.filter(d => ((d.data().delivery || {}).state) === 'ERROR');
+  console.log(`Fallidos a reintentar: ${fallidos.length} de ${s.size}`);
+  const pausa = ms => new Promise(r => setTimeout(r, ms));
+  for (let i = 0; i < fallidos.length; i += 4) {
+    await Promise.all(fallidos.slice(i, i + 4).map(d => d.ref.update({ 'delivery.state': 'RETRY' })));
+    console.log(`  tanda ${i / 4 + 1}: ${Math.min(i + 4, fallidos.length)}/${fallidos.length} reencolados`);
+    await pausa(25000);
+  }
+  await pausa(45000);
+  await navidadEstado();
+}
+
 async function navidadSeleccion() {
   const DIAS = Number(process.env.NAV_DIAS || 60), MIN = Number(process.env.NAV_MIN_VISITAS || 3);
   const hoy = new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
@@ -2564,6 +2582,7 @@ async function auditBorradosHoy() {
   if (MODE === 'navidad-audiencia') { await navidadAudiencia(); return; }
   if (MODE === 'navidad-envio' || MODE === 'navidad-envio-apply') { await navidadEnvio(); return; }
   if (MODE === 'navidad-estado') { await navidadEstado(); return; }
+  if (MODE === 'navidad-reintentar-apply') { await navidadReintentar(); return; }
   if (MODE === 'inspect-caja') { await inspectCaja(); return; }
   if (MODE === 'audit-caja') { await auditCaja(); return; }
   if (MODE === 'audit-fechas') { await auditFechas(); return; }
