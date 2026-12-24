@@ -756,6 +756,85 @@ async function revertirComisionOct() {
   console.log('\nLISTO. Todo restaurado a como estaba antes de la transferencia.');
 }
 
+// Saludo navideño: plantilla del mail (la misma se usa para la vista previa).
+function navidadEmail(nombre) {
+  const n = String(nombre || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const subject = `¡Feliz Navidad, ${nombre}! 🎄`;
+  const html = `<div style="background:#f6f1ea;padding:24px 12px;font-family:Arial,Helvetica,sans-serif">
+  <div style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;color:#2a2521;line-height:1.6">
+    <div style="text-align:center;padding:22px 0 16px;border-bottom:1px solid #e6dccd">
+      <div style="font-size:26px;letter-spacing:7px;color:#2a2521">GLAMB</div>
+      <div style="font-size:10px;letter-spacing:3px;color:#9c8266;text-transform:uppercase">Belgrano</div>
+    </div>
+    <div style="text-align:center;font-size:36px;padding-top:18px">🎄</div>
+    <div style="padding:4px 28px 28px;font-size:15px">
+      <p style="font-family:Georgia,'Times New Roman',serif;font-size:22px;margin:0 0 14px;text-align:center;color:#2a2521">¡Feliz Navidad, ${n}!</p>
+      <p style="margin:0 0 12px">Hola ${n}:</p>
+      <p style="margin:0 0 12px">En GLAMB queremos agradecerte por elegirnos tantas veces este año. Cada visita tuya es un mimo también para nosotras 💅</p>
+      <p style="margin:0 0 12px">Te deseamos una muy feliz Navidad y un 2027 lleno de momentos lindos.</p>
+      <p style="margin:0 0 12px">¡Te esperamos pronto!</p>
+      <p style="margin:22px 0 0;color:#5d564e">Con cariño,<br><b style="color:#2a2521">El equipo de GLAMB Belgrano</b></p>
+    </div>
+  </div>
+</div>`;
+  const text = `Hola ${nombre}:\n\nEn GLAMB queremos agradecerte por elegirnos tantas veces este año. Cada visita tuya es un mimo también para nosotras 💅\n\nTe deseamos una muy feliz Navidad y un 2027 lleno de momentos lindos.\n\n¡Te esperamos pronto!\n\nCon cariño,\nEl equipo de GLAMB Belgrano`;
+  return { subject, html, text };
+}
+const primerNombre = s => { const w = String(s || '').trim().split(/\s+/)[0] || ''; return w ? w[0].toUpperCase() + w.slice(1).toLowerCase() : ''; };
+
+// navidad-envio / navidad-envio-apply: manda el saludo por mail a la audiencia
+// de navidadSeleccion(). Simulación por defecto (no escribe nada). Con -apply
+// encola los mails (colección mail → extensión Trigger Email) y anota a cada
+// clienta en appState/navidad2026 para no repetirle nunca el envío.
+async function navidadEnvio() {
+  const APPLY = MODE.endsWith('-apply');
+  const sel = await navidadSeleccion();
+  const regRef = db.collection('appState').doc('navidad2026');
+  const reg = ((await regRef.get()).data() || {}).enviados || {};
+  const vistos = new Set(); const envios = []; const omitidas = { sinEmail: 0, yaEnviado: 0, emailRepetido: 0 };
+  for (const x of sel) {
+    if (!x.emailOk) { omitidas.sinEmail++; continue; }
+    if (reg[x.id]) { omitidas.yaEnviado++; continue; }
+    const e = x.email.trim().toLowerCase();
+    if (vistos.has(e)) { omitidas.emailRepetido++; continue; }
+    vistos.add(e); envios.push(x);
+  }
+  console.log(`=== ${APPLY ? 'ENVÍO REAL' : 'SIMULACIÓN (no se manda nada)'} — saludo navideño ===`);
+  console.log(`Audiencia: ${sel.length} clientas · mails a enviar: ${envios.length} · omitidas: ${JSON.stringify(omitidas)}`);
+  console.log('Asunto de ejemplo:', navidadEmail(primerNombre(envios[0] && envios[0].first)).subject);
+  envios.forEach(x => console.log(`  ${x.nombre} → saludo "${primerNombre(x.first)}"`));
+  if (!APPLY) { console.log('\nSIMULACIÓN: no se escribió nada. Para enviar, MODE=navidad-envio-apply'); return; }
+  const ahora = new Date().toISOString(); const nuevos = {};
+  for (let i = 0; i < envios.length; i += 400) {
+    const batch = db.batch();
+    envios.slice(i, i + 400).forEach(x => {
+      const m = navidadEmail(primerNombre(x.first));
+      batch.set(db.collection('mail').doc(), { to: [x.email.trim()], message: m, createdAt: Timestamp.now(), tipo: 'navidad2026', clientId: x.id });
+      nuevos[x.id] = ahora;
+    });
+    await batch.commit();
+  }
+  await regRef.set({ enviados: { ...reg, ...nuevos }, ultimoEnvio: ahora }, { merge: true });
+  console.log(`\nENVIADO: ${envios.length} mails encolados. Registro actualizado en appState/navidad2026.`);
+}
+
+async function navidadSeleccion() {
+  const DIAS = Number(process.env.NAV_DIAS || 60), MIN = Number(process.env.NAV_MIN_VISITAS || 3);
+  const hoy = new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
+  const desde = new Date(Date.now() - 3 * 3600e3 - DIAS * 86400e3).toISOString().slice(0, 10);
+  const [clientsSnap, privSnap, apptSnap] = await Promise.all([db.collection('clients').get(), db.collection('clientsPrivate').get(),
+    db.collection('appointments').where('date', '>=', desde).where('date', '<=', hoy).get()]);
+  const cli = {}; clientsSnap.docs.forEach(d => { const c = d.data(); cli[c.id || d.id] = c; });
+  const priv = {}; privSnap.docs.forEach(d => { priv[d.id] = d.data(); });
+  const dias = {};
+  apptSnap.docs.forEach(d => { const a = d.data(); if (a.isAdditional || !a.clientId || !cli[a.clientId]) return;
+    if (['cancelled', 'cancelado', 'voided', 'no_show'].includes(a.status)) return; (dias[a.clientId] = dias[a.clientId] || new Set()).add(a.date); });
+  const okEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '').trim());
+  return Object.entries(dias).filter(([, s]) => s.size >= MIN).map(([id, s]) => { const c = cli[id], p = priv[id] || {}; const email = String(p.email || c.email || '');
+    return { id, first: c.first || '', nombre: `${c.first || ''} ${c.last || ''}`.trim(), visitas: s.size, email, emailOk: okEmail(email) }; })
+    .sort((a, b) => b.visitas - a.visitas || a.nombre.localeCompare(b.nombre));
+}
+
 // navidad-audiencia: SOLO LECTURA. Clientas con NAV_MIN_VISITAS o más visitas
 // (días distintos con turno no cancelado ni inasistencia) en los últimos
 // NAV_DIAS días. Imprime nombres y si tienen email/teléfono, NUNCA el dato.
@@ -2472,6 +2551,7 @@ async function auditBorradosHoy() {
   if (MODE === 'audit-superposicion') { await auditSuperposicion(); return; }
   if (MODE === 'export-servicios-colab') { await exportServiciosColab(); return; }
   if (MODE === 'navidad-audiencia') { await navidadAudiencia(); return; }
+  if (MODE === 'navidad-envio' || MODE === 'navidad-envio-apply') { await navidadEnvio(); return; }
   if (MODE === 'inspect-caja') { await inspectCaja(); return; }
   if (MODE === 'audit-caja') { await auditCaja(); return; }
   if (MODE === 'audit-fechas') { await auditFechas(); return; }
