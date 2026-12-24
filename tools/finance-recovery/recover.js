@@ -756,6 +756,31 @@ async function revertirComisionOct() {
   console.log('\nLISTO. Todo restaurado a como estaba antes de la transferencia.');
 }
 
+// navidad-audiencia: SOLO LECTURA. Clientas con NAV_MIN_VISITAS o más visitas
+// (días distintos con turno no cancelado ni inasistencia) en los últimos
+// NAV_DIAS días. Imprime nombres y si tienen email/teléfono, NUNCA el dato.
+async function navidadAudiencia() {
+  const DIAS = Number(process.env.NAV_DIAS || 60), MIN = Number(process.env.NAV_MIN_VISITAS || 3);
+  const hoy = new Date(Date.now() - 3 * 3600e3).toISOString().slice(0, 10);
+  const desde = new Date(Date.now() - 3 * 3600e3 - DIAS * 86400e3).toISOString().slice(0, 10);
+  const [clientsSnap, privSnap, apptSnap] = await Promise.all([db.collection('clients').get(), db.collection('clientsPrivate').get(),
+    db.collection('appointments').where('date', '>=', desde).where('date', '<=', hoy).get()]);
+  const cli = {}; clientsSnap.docs.forEach(d => { const c = d.data(); cli[c.id || d.id] = c; });
+  const priv = {}; privSnap.docs.forEach(d => { priv[d.id] = d.data(); });
+  const dias = {};
+  apptSnap.docs.forEach(d => { const a = d.data(); if (a.isAdditional || !a.clientId || !cli[a.clientId]) return;
+    if (['cancelled', 'cancelado', 'voided', 'no_show'].includes(a.status)) return; (dias[a.clientId] = dias[a.clientId] || new Set()).add(a.date); });
+  const okEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '').trim());
+  const okTel = t => String(t || '').replace(/\D/g, '').length >= 8;
+  const hist = {}; Object.values(dias).forEach(s => { hist[s.size] = (hist[s.size] || 0) + 1; });
+  console.log(`Período ${desde} → ${hoy} · clientas con visitas: ${Object.keys(dias).length} · distribución (visitas: clientas) ${JSON.stringify(hist)}`);
+  const sel = Object.entries(dias).filter(([, s]) => s.size >= MIN).map(([id, s]) => { const c = cli[id], p = priv[id] || {};
+    return { nombre: `${c.first || ''} ${c.last || ''}`.trim(), visitas: s.size, email: okEmail(p.email || c.email), tel: okTel(p.phone || c.phone) }; })
+    .sort((a, b) => b.visitas - a.visitas || a.nombre.localeCompare(b.nombre));
+  console.log(`\nCON ${MIN}+ VISITAS: ${sel.length} · con email: ${sel.filter(x => x.email).length} · con teléfono: ${sel.filter(x => x.tel).length} · sin ningún contacto: ${sel.filter(x => !x.email && !x.tel).length}`);
+  sel.forEach(x => console.log(`  ${x.visitas} visitas · ${x.nombre} · email:${x.email ? 'sí' : 'no'} · tel:${x.tel ? 'sí' : 'no'}`));
+}
+
 // export-servicios-colab: SOLO LECTURA. Servicios atendidos (líneas de tickets
 // no anulados) por las colaboradoras EXP_COLABS ("Andrea|More") entre EXP_DESDE
 // y hoy. Cruza con la agenda para listar turnos pasados sin cobro.
@@ -2446,6 +2471,7 @@ async function auditBorradosHoy() {
   if (MODE === 'export-turnos-mes') { await exportTurnosMes(); return; }
   if (MODE === 'audit-superposicion') { await auditSuperposicion(); return; }
   if (MODE === 'export-servicios-colab') { await exportServiciosColab(); return; }
+  if (MODE === 'navidad-audiencia') { await navidadAudiencia(); return; }
   if (MODE === 'inspect-caja') { await inspectCaja(); return; }
   if (MODE === 'audit-caja') { await auditCaja(); return; }
   if (MODE === 'audit-fechas') { await auditFechas(); return; }
